@@ -1,0 +1,129 @@
+name: Atualizar canais Band no cPanel
+
+on:
+  workflow_dispatch:
+  schedule:
+    - cron: "17 6 * * *"
+
+jobs:
+  atualizar:
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Consultar tokens e atualizar cPanel
+        env:
+          BAND_UPDATE_KEY: ${{ secrets.BAND_UPDATE_KEY }}
+        run: |
+          python - <<'PY'
+          import json
+          import os
+          import urllib.request
+          import urllib.parse
+          import urllib.error
+
+          BASE = "https://beyond.spalla.io"
+          CDN = "https://hqf6tcxuhk.singularcdn.net.br/live/"
+          LOC = "HXGUQUVSBUJ7HFHWGU"
+          DESTINO = "https://4eletrocine.top/band/atualizar.php"
+
+          KEY = os.environ.get("BAND_UPDATE_KEY", "").strip()
+
+          if not KEY:
+              raise Exception("Segredo BAND_UPDATE_KEY não configurado no GitHub")
+
+          canais = {
+              "band_sp": ("019a797e-eeb8-7eda-9518-132403ccb160", "9278095c-12ff-4dca-8a39-0901d95fdeef", "playlist-720p.m3u8"),
+              "band_campinas": ("0197a7cd-ca64-7087-a66b-1d4482670af5", "0527461d-6e33-4e75-a987-6e531ee2e52d", "playlist-720p.m3u8"),
+              "band_vale": ("019f1f7e-301f-71d7-b7a9-98a9d3c8c33f", "0527461d-6e33-4e75-a987-6e531ee2e52d", "playlist-720p.m3u8"),
+              "band_rn": ("0197a39b-ee99-7b8a-9364-54800d7ed371", "0527461d-6e33-4e75-a987-6e531ee2e52d", "playlist-720p.m3u8"),
+              "band_rio": ("0194f211-4229-749f-a47e-58f819471024", "9278095c-12ff-4dca-8a39-0901d95fdeef", "playlist-720p.m3u8"),
+              "band_minas": ("0195cdf3-d8d8-74b6-9516-6c79c06bcec8", "0527461d-6e33-4e75-a987-98a9d3c8c33f", "playlist-720p.m3u8"),
+              "band_brasilia": ("0195ed65-6002-7fe1-9037-745645406075", "0527461d-6e33-4e75-a987-6e531ee2e52d", "playlist-720p.m3u8"),
+              "band_paulista": ("019cc41a-ccc4-75e0-a31f-9bf47fad8d8b", "0527461d-6e33-4e75-a987-6e531ee2e52d", "playlist-720p.m3u8"),
+              "band_bahia": ("0196ff1e-8bbc-76d9-bcda-cfe58c2b0be6", "0527461d-6e33-4e75-a987-6e531ee2e52d", "playlist-720p.m3u8"),
+              "band_parana": ("0195d36a-f948-71a4-bf7c-da6c3f84afb1", "4af14b3d-cdc7-46af-8759-8e96e6a3e5a8", "playlist-480p.m3u8"),
+              "band_rs": ("01995331-340e-7730-9dc8-ddcbf32b45a1", "0527461d-6e33-4e75-a987-6e531ee2e52d", "playlist-720p.m3u8"),
+              "band_radio": ("0194f6d1-4215-7c9e-a967-414aa38ff13c", "9278095c-12ff-4dca-8a39-0901d95fdeef", "playlist-720p.m3u8")
+          }
+
+          atualizados = {}
+
+          def consultar(url):
+              req = urllib.request.Request(
+                  url,
+                  headers={"User-Agent": "Mozilla/5.0"}
+              )
+              with urllib.request.urlopen(req, timeout=30) as resposta:
+                  return json.loads(resposta.read().decode("utf-8"))
+
+          for slug, (canal_id, uid, qualidade) in canais.items():
+              print("Consultando " + slug)
+
+              params = urllib.parse.urlencode({
+                  "_v": "1.3.9",
+                  "live": canal_id,
+                  "uid": uid,
+                  "loc": LOC
+              })
+
+              auth = consultar(
+                  f"{BASE}/cache/auth/{canal_id}?{params}"
+              )
+
+              config = consultar(
+                  f"{BASE}/cache/config/{canal_id}?{params}"
+              )
+
+              token = config.get("lm_live_jwt_token")
+
+              if not token:
+                  raise Exception("JWT não encontrado para " + slug)
+
+              url = (
+                  f"{CDN}{canal_id}/s1/{qualidade}"
+                  f"?sjwt={urllib.parse.quote(token)}"
+                  f"&uid={urllib.parse.quote(uid)}"
+              )
+
+              atualizados[slug] = url
+              print("JWT obtido: " + slug)
+
+          dados = json.dumps(atualizados).encode("utf-8")
+
+          req = urllib.request.Request(
+              DESTINO,
+              data=dados,
+              headers={
+                  "Content-Type": "application/json",
+                  "X-BAND-KEY": KEY,
+                  "User-Agent": "Mozilla/5.0"
+              },
+              method="POST"
+          )
+
+          with urllib.request.urlopen(req, timeout=60) as resposta:
+              retorno = resposta.read().decode("utf-8")
+              print("Resposta do cPanel:")
+              print(retorno)
+
+          resultado = json.loads(retorno)
+
+          for canal in resultado.get("atualizados", []):
+              print("OK cPanel: " + str(canal))
+
+          erros = resultado.get("erros", [])
+
+          if isinstance(erros, dict):
+              if erros:
+                  for canal, erro in erros.items():
+                      print("ERRO cPanel: " + str(canal) + " - " + str(erro))
+                  raise Exception("O cPanel informou erros")
+
+          elif isinstance(erros, list):
+              if erros:
+                  for erro in erros:
+                      print("ERRO cPanel: " + str(erro))
+                  raise Exception("O cPanel informou erros")
+
+          print("Atualização concluída com sucesso!")
+          PY
